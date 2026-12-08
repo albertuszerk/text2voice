@@ -1,5 +1,7 @@
 # X-Text2Voice v1.0 (Offline Piper TTS)
 
+![X-Text2Voice Banner](images/text-to-voice-banner.jpg)
+
 Eine schlanke, lokale Linux-Desktop-Oberfläche für **Piper TTS**. Text einfügen, anhören und direkt als **WAV** oder **MP3** speichern – 100 % offline, ohne Cloud-Abo und ohne Terminal-Bedienung im Alltag.
 
 ## Funktionen

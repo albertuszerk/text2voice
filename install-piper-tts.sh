@@ -20,19 +20,32 @@ if [ ! -f "$BASE_DIR/de_DE-thorsten-high.onnx" ]; then
     "$BASE_DIR/.venv/bin/python3" -m piper.download_voices de_DE-thorsten-high
 fi
 
-echo "=== 4/5 Grafische Oberfläche (piper-gui.py) schreiben ==="
+echo "=== 4/5 Grafische Oberfläche (piper-gui.py v1.0) schreiben ==="
 cat << 'PY_EOF' > "$BASE_DIR/piper-gui.py"
-import os, glob, json, subprocess, tempfile, threading, urllib.request
+import os, glob, json, wave, signal, shutil, subprocess, tempfile, threading, urllib.request
+from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
+
+try:
+    from piper import PiperVoice, SynthesisConfig
+except ImportError:
+    from piper.voice import PiperVoice
+    SynthesisConfig = None
 
 BASE_DIR = os.path.expanduser("~/piper-tts")
 PYTHON_BIN = os.path.join(BASE_DIR, ".venv", "bin", "python3")
 VOICES_JSON_URL = "https://huggingface.co/rhasspy/piper-voices/raw/main/voices.json"
+TMP_PREVIEW = os.path.join(tempfile.gettempdir(), "piper_preview.wav")
+TMP_EXPORT = os.path.join(tempfile.gettempdir(), "piper_export.wav")
 
 current_proc = None
+is_paused = False
+is_busy = False
 speaker_map = {}
 catalog_cache = None
+cached_voice_name = None
+cached_voice_obj = None
 
 def get_download_dir():
     for name in ("Downloads", "Download"):
@@ -40,6 +53,10 @@ def get_download_dir():
         if os.path.isdir(d):
             return d
     return os.path.expanduser("~")
+
+def default_filename(ext):
+    ts = datetime.now().strftime("%Y-%m-%d-%H%M")
+    return f"text2voice-{ts}.{ext}"
 
 def get_voices():
     files = sorted(glob.glob(os.path.join(BASE_DIR, "*.onnx")))
@@ -60,11 +77,94 @@ def speed_to_length_scale(speed):
 def set_status(msg):
     root.after(0, lambda: status_var.set(msg))
 
+def set_busy_state(busy):
+    global is_busy
+    is_busy = busy
+    state = tk.DISABLED if busy else tk.NORMAL
+    def apply():
+        play_btn.config(state=state)
+        wav_btn.config(state=state)
+        mp3_btn.config(state=state)
+    root.after(0, apply)
+
+def get_loaded_voice(model_name):
+    global cached_voice_name, cached_voice_obj
+    if cached_voice_name != model_name or cached_voice_obj is None:
+        cached_voice_obj = None
+        cached_voice_name = None
+        set_status(f"Lade Stimme '{model_name[:-5]}' in den RAM...")
+        model_path = os.path.join(BASE_DIR, model_name)
+        cached_voice_obj = PiperVoice.load(model_path)
+        cached_voice_name = model_name
+    return cached_voice_obj
+
 def stop_audio():
-    global current_proc
+    global current_proc, is_paused
+    root.focus_set()
     if current_proc and current_proc.poll() is None:
+        if is_paused:
+            try:
+                current_proc.send_signal(signal.SIGCONT)
+            except Exception:
+                pass
         current_proc.terminate()
+        is_paused = False
         set_status("Wiedergabe gestoppt.")
+
+def toggle_pause():
+    global current_proc, is_paused
+    root.focus_set()
+    if not current_proc or current_proc.poll() is not None:
+        return
+    if not is_paused:
+        current_proc.send_signal(signal.SIGSTOP)
+        is_paused = True
+        set_status("Pausiert (Leertaste, ▶ oder ⏸ zum Fortsetzen).")
+    else:
+        current_proc.send_signal(signal.SIGCONT)
+        is_paused = False
+        set_status("Wiedergabe läuft...")
+
+def play_or_resume():
+    global current_proc, is_paused
+    root.focus_set()
+    if current_proc and current_proc.poll() is None and is_paused:
+        toggle_pause()
+        return
+    run_action("play")
+
+def play_or_pause_toggle():
+    global current_proc
+    if is_busy:
+        return
+    if current_proc and current_proc.poll() is None:
+        toggle_pause()
+    else:
+        run_action("play")
+
+def on_space_key(event):
+    focused = root.focus_get()
+    if focused in (text_box, speed_spin):
+        return None
+    play_or_pause_toggle()
+    return "break"
+
+def on_ctrl_space_key(event):
+    play_or_pause_toggle()
+    return "break"
+
+def cleanup_temp_files():
+    for path in (TMP_PREVIEW, TMP_EXPORT):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+
+def on_close():
+    stop_audio()
+    cleanup_temp_files()
+    root.destroy()
 
 def update_speaker_ui(*_):
     global speaker_map
@@ -113,16 +213,17 @@ def refresh_voices(select_name=None):
     update_speaker_ui()
 
 def synthesize(text, model_name, out_wav, length_scale, speaker_id):
-    model_path = os.path.join(BASE_DIR, model_name)
-    cmd = [PYTHON_BIN, "-m", "piper", "-m", model_path, "--length-scale", str(length_scale)]
-    if speaker_id is not None:
-        cmd += ["--speaker", str(speaker_id)]
-    cmd += ["-f", out_wav]
-    proc = subprocess.run(cmd, input=text.encode("utf-8"), stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.decode("utf-8", errors="ignore"))
+    voice = get_loaded_voice(model_name)
+    with wave.open(out_wav, "wb") as wav_file:
+        if hasattr(voice, "synthesize_wav") and SynthesisConfig is not None:
+            syn_cfg = SynthesisConfig(length_scale=length_scale, speaker_id=speaker_id)
+            voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
+        else:
+            voice.synthesize(text, wav_file, length_scale=length_scale, speaker_id=speaker_id)
 
 def run_action(mode):
+    if is_busy:
+        return
     text = text_box.get("1.0", tk.END).strip()
     model = voice_var.get()
     if not text:
@@ -139,33 +240,46 @@ def run_action(mode):
 
     out_path = None
     if mode == "wav":
-        out_path = filedialog.asksaveasfilename(initialdir=get_download_dir(), defaultextension=".wav", filetypes=[("WAV Audio", "*.wav")])
+        out_path = filedialog.asksaveasfilename(
+            initialdir=get_download_dir(),
+            initialfile=default_filename("wav"),
+            defaultextension=".wav",
+            filetypes=[("WAV Audio", "*.wav")]
+        )
         if not out_path: return
     elif mode == "mp3":
-        out_path = filedialog.asksaveasfilename(initialdir=get_download_dir(), defaultextension=".mp3", filetypes=[("MP3 Audio", "*.mp3")])
+        out_path = filedialog.asksaveasfilename(
+            initialdir=get_download_dir(),
+            initialfile=default_filename("mp3"),
+            defaultextension=".mp3",
+            filetypes=[("MP3 Audio", "*.mp3")]
+        )
         if not out_path: return
 
     def worker():
-        global current_proc
+        global current_proc, is_paused
+        set_busy_state(True)
         stop_audio()
         set_status(f"Generiere Sprache (Speed {speed})...")
         try:
             if mode == "play":
-                tmp_wav = os.path.join(tempfile.gettempdir(), "piper_preview.wav")
-                synthesize(text, model, tmp_wav, length_scale, speaker_id)
-                set_status(f"Spiele ab (Speed {speed})...")
-                current_proc = subprocess.Popen(["aplay", "-q", tmp_wav])
+                synthesize(text, model, TMP_PREVIEW, length_scale, speaker_id)
+                set_busy_state(False)
+                set_status(f"Spiele ab (Speed {speed})... [Leertaste = Pause]")
+                player = ["paplay", TMP_PREVIEW] if shutil.which("paplay") else ["aplay", "-q", TMP_PREVIEW]
+                is_paused = False
+                current_proc = subprocess.Popen(player)
                 current_proc.wait()
+                is_paused = False
                 set_status("Bereit.")
             elif mode == "wav":
                 synthesize(text, model, out_path, length_scale, speaker_id)
                 set_status(f"Gespeichert (Speed {speed}): {os.path.basename(out_path)}")
             elif mode == "mp3":
-                tmp_wav = os.path.join(tempfile.gettempdir(), "piper_export.wav")
-                synthesize(text, model, tmp_wav, length_scale, speaker_id)
+                synthesize(text, model, TMP_EXPORT, length_scale, speaker_id)
                 set_status("Konvertiere zu MP3...")
                 subprocess.run(
-                    ["ffmpeg", "-y", "-i", tmp_wav, "-codec:a", "libmp3lame", "-qscale:a", "2", out_path],
+                    ["ffmpeg", "-y", "-i", TMP_EXPORT, "-codec:a", "libmp3lame", "-qscale:a", "2", out_path],
                     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
                 set_status(f"Gespeichert (Speed {speed}): {os.path.basename(out_path)}")
@@ -173,6 +287,8 @@ def run_action(mode):
             set_status("Fehler aufgetreten.")
             err_msg = str(e)
             root.after(0, lambda: messagebox.showerror("Fehler", err_msg))
+        finally:
+            set_busy_state(False)
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -213,12 +329,16 @@ def open_voice_manager():
             local_list.insert(tk.END, f"{fname[:-5]}  ({mb:.1f} MB)")
 
     def delete_selected():
+        global cached_voice_name, cached_voice_obj
         sel = local_list.curselection()
         if not sel:
             return
         fname = local_entries[sel[0]]
         if not messagebox.askyesno("Stimme entfernen", f"Stimme '{fname[:-5]}' wirklich von der Festplatte löschen?", parent=win):
             return
+        if cached_voice_name == fname:
+            cached_voice_name = None
+            cached_voice_obj = None
         for ext in ("", ".json"):
             p = os.path.join(BASE_DIR, fname + ext)
             if os.path.exists(p):
@@ -328,9 +448,10 @@ def open_voice_manager():
     load_catalog()
 
 root = tk.Tk()
-root.title("Piper TTS")
+root.title("X-Text2Voice v1.0 (Piper TTS)")
 root.geometry("780x520")
 root.minsize(640, 360)
+root.protocol("WM_DELETE_WINDOW", on_close)
 
 top = ttk.Frame(root, padding=(10, 10, 10, 4))
 top.pack(side=tk.TOP, fill=tk.X)
@@ -384,13 +505,21 @@ ttk.Label(root, textvariable=status_var, relief=tk.SUNKEN, anchor=tk.W, padding=
 
 btns = ttk.Frame(root, padding=10)
 btns.pack(side=tk.BOTTOM, fill=tk.X)
-ttk.Button(btns, text="Anhören", command=lambda: run_action("play")).pack(side=tk.LEFT, padx=4)
-ttk.Button(btns, text="Stopp", command=stop_audio).pack(side=tk.LEFT, padx=4)
-ttk.Button(btns, text="Als WAV speichern", command=lambda: run_action("wav")).pack(side=tk.RIGHT, padx=4)
-ttk.Button(btns, text="Als MP3 speichern", command=lambda: run_action("mp3")).pack(side=tk.RIGHT, padx=4)
+play_btn = ttk.Button(btns, text="▶", width=4, command=play_or_resume)
+play_btn.pack(side=tk.LEFT, padx=3)
+ttk.Button(btns, text="⏸", width=4, command=toggle_pause).pack(side=tk.LEFT, padx=3)
+ttk.Button(btns, text="⏹", width=4, command=stop_audio).pack(side=tk.LEFT, padx=3)
+wav_btn = ttk.Button(btns, text="Als WAV speichern", command=lambda: run_action("wav"))
+wav_btn.pack(side=tk.RIGHT, padx=4)
+mp3_btn = ttk.Button(btns, text="Als MP3 speichern", command=lambda: run_action("mp3"))
+mp3_btn.pack(side=tk.RIGHT, padx=4)
 
 text_box = scrolledtext.ScrolledText(root, wrap=tk.WORD, font=("Sans", 11), height=10)
 text_box.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=5)
+text_box.bind("<Escape>", lambda e: root.focus_set())
+
+root.bind("<space>", on_space_key)
+root.bind("<Control-space>", on_ctrl_space_key)
 
 refresh_voices()
 root.mainloop()
@@ -414,4 +543,4 @@ DESKTOP_EOF
 update-desktop-database "$HOME/.local/share/applications/" 2>/dev/null || true
 echo "=== Fertig! 'Piper TTS (Text zu Sprache)' ist jetzt im Startmenü verfügbar. ==="
 INSTALL_EOF
-chmod +x ~/piper-tts/install-piper-tts.sh
+chmod +x ~/piper-tts/install-piper-tts.sh && ~/piper-tts/install-piper-tts.sh

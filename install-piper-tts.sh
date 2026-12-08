@@ -22,7 +22,7 @@ fi
 
 echo "=== 4/5 Grafische Oberfläche (piper-gui.py v1.0) schreiben ==="
 cat << 'PY_EOF' > "$BASE_DIR/piper-gui.py"
-import os, io, re, glob, json, wave, signal, shutil, subprocess, tempfile, threading, urllib.request
+import os, io, re, glob, json, wave, signal, subprocess, tempfile, threading, urllib.request
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
@@ -308,9 +308,8 @@ def run_action(mode):
                 synthesize(text, model, TMP_PREVIEW, length_scale, speaker_id, speed)
                 set_busy_state(False)
                 set_status(f"Spiele ab (Speed {speed})... [Leertaste = Pause]")
-                player = ["paplay", "--volume=65536", TMP_PREVIEW] if shutil.which("paplay") else ["aplay", "-q", TMP_PREVIEW]
                 is_paused = False
-                current_proc = subprocess.Popen(player)
+                current_proc = subprocess.Popen(["aplay", "-q", TMP_PREVIEW])
                 current_proc.wait()
                 is_paused = False
                 set_progress(0)
@@ -591,4 +590,4 @@ DESKTOP_EOF
 update-desktop-database "$HOME/.local/share/applications/" 2>/dev/null || true
 echo "=== Fertig! 'Piper TTS (Text zu Sprache)' ist jetzt im Startmenü verfügbar. ==="
 INSTALL_EOF
-chmod +x ~/piper-tts/install-piper-tts.sh && ~/piper-tts/install-piper-tts.sh
+chmod +x ~/piper-tts/install-piper-tts.sh

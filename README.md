@@ -48,3 +48,17 @@ Terminal öffnen und folgenden Befehl ausführen (fragt einmalig nach dem `sudo`
 
 ```bash
 curl -fsSL [https://raw.githubusercontent.com/albertuszerk/text2voice/main/install-piper-tts.sh](https://raw.githubusercontent.com/albertuszerk/text2voice/main/install-piper-tts.sh) | bash
+
+---
+
+## ACHTUNG: DEINSTALLATION
+
+Der folgende Befehl entfernt die App, die isolierte Python-Umgebung, alle heruntergeladenen Stimmen sowie den Startmenü-Eintrag vollständig vom System:
+
+```bash
+rm -rf ~/piper-tts ~/.local/share/applications/piper-gui.desktop && update-desktop-database ~/.local/share/applications/ 2>/dev/null || true
+```
+
+## Technologie & Lizenz
+
+Basiert auf [Piper TTS](https://github.com/OHF-Voice/piper1-gpl), Python (`tkinter`) und `ffmpeg`.

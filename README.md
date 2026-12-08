@@ -47,7 +47,7 @@ Eine schlanke, lokale Linux-Desktop-Oberfläche für **Piper TTS**. Text einfüg
 Terminal öffnen und folgenden Befehl ausführen (fragt einmalig nach dem `sudo`-Passwort für `python3-venv`, `python3-tk` und `ffmpeg`):
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/albertuszerk/text2voice/main/install-piper-tts.sh](https://raw.githubusercontent.com/albertuszerk/text2voice/main/install-piper-tts.sh)
+curl -fsSL [https://raw.githubusercontent.com/albertuszerk/text2voice/main/install-piper-tts.sh](https://raw.githubusercontent.com/albertuszerk/text2voice/main/install-piper-tts.sh) | bash
 ```
 
 ---

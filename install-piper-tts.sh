@@ -1,4 +1,3 @@
-cat << 'INSTALL_EOF' > ~/piper-tts/install-piper-tts.sh
 #!/usr/bin/env bash
 set -e
 
@@ -589,5 +588,3 @@ DESKTOP_EOF
 
 update-desktop-database "$HOME/.local/share/applications/" 2>/dev/null || true
 echo "=== Fertig! 'Piper TTS (Text zu Sprache)' ist jetzt im Startmenü verfügbar. ==="
-INSTALL_EOF
-chmod +x ~/piper-tts/install-piper-tts.sh

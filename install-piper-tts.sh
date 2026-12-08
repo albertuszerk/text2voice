@@ -22,7 +22,7 @@ fi
 
 echo "=== 4/5 Grafische Oberfläche (piper-gui.py v1.0) schreiben ==="
 cat << 'PY_EOF' > "$BASE_DIR/piper-gui.py"
-import os, glob, json, wave, signal, shutil, subprocess, tempfile, threading, urllib.request
+import os, io, re, glob, json, wave, signal, shutil, subprocess, tempfile, threading, urllib.request
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
@@ -77,6 +77,9 @@ def speed_to_length_scale(speed):
 def set_status(msg):
     root.after(0, lambda: status_var.set(msg))
 
+def set_progress(value):
+    root.after(0, lambda: progress_var.set(value))
+
 def set_busy_state(busy):
     global is_busy
     is_busy = busy
@@ -86,6 +89,28 @@ def set_busy_state(busy):
         wav_btn.config(state=state)
         mp3_btn.config(state=state)
     root.after(0, apply)
+
+def split_text_chunks(text, max_len=350):
+    chunks = []
+    for para in text.splitlines():
+        para = para.strip()
+        if not para:
+            continue
+        if len(para) <= max_len:
+            chunks.append(para)
+        else:
+            sentences = re.split(r"(?<=[.!?])\s+", para)
+            buf = ""
+            for s in sentences:
+                if len(buf) + len(s) + 1 <= max_len:
+                    buf = (buf + " " + s).strip()
+                else:
+                    if buf:
+                        chunks.append(buf)
+                    buf = s
+            if buf:
+                chunks.append(buf)
+    return chunks or [text]
 
 def get_loaded_voice(model_name):
     global cached_voice_name, cached_voice_obj
@@ -212,14 +237,31 @@ def refresh_voices(select_name=None):
         voice_var.set(voices[0] if voices else "")
     update_speaker_ui()
 
-def synthesize(text, model_name, out_wav, length_scale, speaker_id):
+def synthesize(text, model_name, out_wav, length_scale, speaker_id, speed):
     voice = get_loaded_voice(model_name)
-    with wave.open(out_wav, "wb") as wav_file:
-        if hasattr(voice, "synthesize_wav") and SynthesisConfig is not None:
-            syn_cfg = SynthesisConfig(length_scale=length_scale, speaker_id=speaker_id)
-            voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
-        else:
-            voice.synthesize(text, wav_file, length_scale=length_scale, speaker_id=speaker_id)
+    chunks = split_text_chunks(text)
+    total = len(chunks)
+    set_progress(0)
+
+    params_set = False
+    with wave.open(out_wav, "wb") as out_f:
+        for idx, chunk in enumerate(chunks, 1):
+            pct = int((idx - 1) * 100 / total)
+            set_status(f"Rendere Sprache (Speed {speed})... {pct}% ({idx}/{total})")
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as tmp_w:
+                if hasattr(voice, "synthesize_wav") and SynthesisConfig is not None:
+                    syn_cfg = SynthesisConfig(length_scale=length_scale, speaker_id=speaker_id)
+                    voice.synthesize_wav(chunk, tmp_w, syn_config=syn_cfg)
+                else:
+                    voice.synthesize(chunk, tmp_w, length_scale=length_scale, speaker_id=speaker_id)
+            buf.seek(0)
+            with wave.open(buf, "rb") as tmp_r:
+                if not params_set:
+                    out_f.setparams(tmp_r.getparams())
+                    params_set = True
+                out_f.writeframes(tmp_r.readframes(tmp_r.getnframes()))
+            set_progress((idx * 100.0) / total)
 
 def run_action(mode):
     if is_busy:
@@ -260,23 +302,24 @@ def run_action(mode):
         global current_proc, is_paused
         set_busy_state(True)
         stop_audio()
-        set_status(f"Generiere Sprache (Speed {speed})...")
+        set_progress(0)
         try:
             if mode == "play":
-                synthesize(text, model, TMP_PREVIEW, length_scale, speaker_id)
+                synthesize(text, model, TMP_PREVIEW, length_scale, speaker_id, speed)
                 set_busy_state(False)
                 set_status(f"Spiele ab (Speed {speed})... [Leertaste = Pause]")
-                player = ["paplay", TMP_PREVIEW] if shutil.which("paplay") else ["aplay", "-q", TMP_PREVIEW]
+                player = ["paplay", "--volume=65536", TMP_PREVIEW] if shutil.which("paplay") else ["aplay", "-q", TMP_PREVIEW]
                 is_paused = False
                 current_proc = subprocess.Popen(player)
                 current_proc.wait()
                 is_paused = False
+                set_progress(0)
                 set_status("Bereit.")
             elif mode == "wav":
-                synthesize(text, model, out_path, length_scale, speaker_id)
+                synthesize(text, model, out_path, length_scale, speaker_id, speed)
                 set_status(f"Gespeichert (Speed {speed}): {os.path.basename(out_path)}")
             elif mode == "mp3":
-                synthesize(text, model, TMP_EXPORT, length_scale, speaker_id)
+                synthesize(text, model, TMP_EXPORT, length_scale, speaker_id, speed)
                 set_status("Konvertiere zu MP3...")
                 subprocess.run(
                     ["ffmpeg", "-y", "-i", TMP_EXPORT, "-codec:a", "libmp3lame", "-qscale:a", "2", out_path],
@@ -284,6 +327,7 @@ def run_action(mode):
                 )
                 set_status(f"Gespeichert (Speed {speed}): {os.path.basename(out_path)}")
         except Exception as e:
+            set_progress(0)
             set_status("Fehler aufgetreten.")
             err_msg = str(e)
             root.after(0, lambda: messagebox.showerror("Fehler", err_msg))
@@ -449,8 +493,8 @@ def open_voice_manager():
 
 root = tk.Tk()
 root.title("X-Text2Voice v1.0 (Piper TTS)")
-root.geometry("780x520")
-root.minsize(640, 360)
+root.geometry("780x540")
+root.minsize(640, 380)
 root.protocol("WM_DELETE_WINDOW", on_close)
 
 top = ttk.Frame(root, padding=(10, 10, 10, 4))
@@ -503,7 +547,11 @@ speaker_combo.pack(side=tk.LEFT, padx=6)
 status_var = tk.StringVar(value="Bereit.")
 ttk.Label(root, textvariable=status_var, relief=tk.SUNKEN, anchor=tk.W, padding=4).pack(side=tk.BOTTOM, fill=tk.X)
 
-btns = ttk.Frame(root, padding=10)
+progress_var = tk.DoubleVar(value=0.0)
+progress_bar = ttk.Progressbar(root, variable=progress_var, maximum=100.0, mode="determinate")
+progress_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 4))
+
+btns = ttk.Frame(root, padding=(10, 6, 10, 6))
 btns.pack(side=tk.BOTTOM, fill=tk.X)
 play_btn = ttk.Button(btns, text="▶", width=4, command=play_or_resume)
 play_btn.pack(side=tk.LEFT, padx=3)
